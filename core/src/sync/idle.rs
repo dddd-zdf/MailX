@@ -308,6 +308,7 @@ async fn serve(mut session: Session, context: &WatchContext) -> Ended {
 
     let mut deadline = Instant::now() + context.timing.reidle;
     let mut quiet_until: Option<Instant> = None;
+    let mut first_change: Option<Instant> = None;
     let mut events: VecDeque<Instant> = VecDeque::new();
     loop {
         let reconnecting = AtomicBool::new(false);
@@ -337,17 +338,23 @@ async fn serve(mut session: Session, context: &WatchContext) -> Ended {
                 }
                 // Trailing edge: the window opens at the first event and is
                 // not extended, so latency stays bounded during a long burst.
+                if quiet_until.is_none() {
+                    first_change = Some(now);
+                    if let Some(log) = &context.diagnostics {
+                        log.idle_change();
+                    }
+                }
                 quiet_until.get_or_insert(now + context.timing.debounce);
             }
             Ok(IdleWake::Deadline) => {
                 let now = Instant::now();
                 if quiet_until.is_some_and(|quiet| now >= quiet) {
                     quiet_until = None;
-                    context.sync_wake.notify_reconcile_inbox();
+                    wake_after_change(context, first_change.take());
                 }
                 if now >= deadline {
                     if quiet_until.take().is_some() {
-                        context.sync_wake.notify_reconcile_inbox();
+                        wake_after_change(context, first_change.take());
                     }
                     let Some(next) = re_idle(idle).await else {
                         return Ended::Retry;
@@ -368,6 +375,13 @@ async fn serve(mut session: Session, context: &WatchContext) -> Ended {
             Err(error) => return end_for(&error),
         }
     }
+}
+
+fn wake_after_change(context: &WatchContext, first_change: Option<Instant>) {
+    if let (Some(log), Some(first)) = (&context.diagnostics, first_change) {
+        log.idle_wake(first.elapsed());
+    }
+    context.sync_wake.notify_reconcile_inbox();
 }
 
 fn end_for(error: &ImapError) -> Ended {

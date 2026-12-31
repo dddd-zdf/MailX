@@ -134,6 +134,19 @@ impl PushDiagnostics {
         }
     }
 
+    pub(super) fn idle_change(&self) {
+        (self.sink)(DiagnosticEvent::ImapIdleChange {
+            account: self.account,
+        });
+    }
+
+    pub(super) fn idle_wake(&self, delay: Duration) {
+        (self.sink)(DiagnosticEvent::ImapIdleWake {
+            account: self.account,
+            elapsed_ms: u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+        });
+    }
+
     pub(super) fn state(&self, health: IdleHealth) {
         (self.sink)(DiagnosticEvent::PushState {
             account: self.account,
@@ -260,6 +273,21 @@ impl RoundDiagnostics {
             sink,
             context: round_context(&token.account_id, token_backend(token)),
         }
+    }
+
+    pub(super) fn started(&self, reconcile_inbox: bool, reconcile_all: bool) {
+        (self.sink)(DiagnosticEvent::SyncRoundStarted {
+            context: self.context,
+            reconcile_inbox,
+            reconcile_all,
+        });
+    }
+
+    pub(super) fn finished(&self, elapsed: Duration) {
+        (self.sink)(DiagnosticEvent::SyncRoundFinished {
+            context: self.context,
+            elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+        });
     }
 
     pub(super) fn attach(&self, session: &mut Session) {

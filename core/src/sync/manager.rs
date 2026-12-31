@@ -2405,6 +2405,13 @@ async fn run_with_options(
         }
         let _ = wake.take_manual_refresh();
         let reconcile = wake.take_reconcile();
+        let started = Instant::now();
+        let diagnostics = sink
+            .as_ref()
+            .map(|sink| RoundDiagnostics::new(sink.clone(), &token));
+        if let Some(log) = &diagnostics {
+            log.started(reconcile.inbox, reconcile.all);
+        }
         let requested_folders = wake.take_requested_folders();
         if reconcile.all {
             memory.clear();
@@ -2473,9 +2480,6 @@ async fn run_with_options(
             });
         shared.begin_round_for(&token, fast_folder_ids.as_ref());
         let before = revision_total(&shared, &token);
-        let diagnostics = sink
-            .as_ref()
-            .map(|sink| RoundDiagnostics::new(sink.clone(), &token));
         if let (Some(log), Some(previous)) = (&diagnostics, failed_at) {
             log.retry(previous.elapsed());
         }
@@ -2494,6 +2498,9 @@ async fn run_with_options(
             .await,
             &mut oauth_rejections,
         );
+        if let Some(log) = &diagnostics {
+            log.finished(started.elapsed());
+        }
         let (after_auth, auth_delay) = resolve_auth_rejection(
             raw_outcome,
             ever_synced,

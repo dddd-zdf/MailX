@@ -29,6 +29,13 @@ impl Harness {
     }
 
     async fn start_with(sessions: Vec<Result<Session, ConnectFailure>>) -> Self {
+        Self::start_with_diagnostics(sessions, None).await
+    }
+
+    async fn start_with_diagnostics(
+        sessions: Vec<Result<Session, ConnectFailure>>,
+        diagnostics: Option<PushDiagnostics>,
+    ) -> Self {
         let sessions = Arc::new(Mutex::new(VecDeque::from(sessions)));
         let health = Arc::new(watch::channel(IdleHealth::Starting).0);
         let control = Arc::new(IdleControl::default());
@@ -48,7 +55,7 @@ impl Harness {
             sync_wake,
             control: control.clone(),
             timing: Timing::default(),
-            diagnostics: None,
+            diagnostics,
         };
         let queue = sessions.clone();
         let watcher = tokio::spawn(watch(
@@ -168,6 +175,75 @@ async fn a_burst_of_pushes_wakes_sync_once_after_the_debounce() {
     pass(Duration::from_secs(30)).await;
     assert_eq!(harness.wakes(), 2);
 
+    harness.control.stop.notify_one();
+    (&mut harness.watcher).await.unwrap();
+    server.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_timing_logs_one_change_and_one_wake_per_burst() {
+    use crate::diagnostics::{DiagnosticEvent, DiagnosticSink};
+
+    let (client, server) = session(IDLE_CAPS, |mut peer| async move {
+        peer.examine().await;
+        let tag = peer.enter_idle().await;
+        peer.send("* 2 EXISTS\r\n").await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        peer.send("* 3 EXISTS\r\n").await;
+        peer.leave_idle(&tag).await;
+        peer.logout().await;
+    })
+    .await;
+    let records = Arc::new(Mutex::new(Vec::new()));
+    let written = records.clone();
+    let sink: DiagnosticSink = Arc::new(move |event| written.lock().unwrap().push(event));
+    let token = WorkerToken::test_token(
+        "account".into(),
+        "source".into(),
+        crate::accounts::backend::MailBackend::ImapSmtp,
+        1,
+    );
+    let mut harness =
+        Harness::start_with_diagnostics(vec![Ok(client)], Some(PushDiagnostics::new(sink, &token)))
+            .await;
+    pass(Duration::from_millis(900)).await;
+    let account = crate::diagnostics::account_alias("account");
+    assert!(
+        records
+            .lock()
+            .unwrap()
+            .contains(&DiagnosticEvent::ImapIdleChange { account })
+    );
+    assert!(
+        !records
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| matches!(event, DiagnosticEvent::ImapIdleWake { .. }))
+    );
+    pass(Duration::from_secs(2)).await;
+    let timing: Vec<_> = records
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                DiagnosticEvent::ImapIdleChange { .. } | DiagnosticEvent::ImapIdleWake { .. }
+            )
+        })
+        .cloned()
+        .collect();
+    assert_eq!(
+        timing,
+        [
+            DiagnosticEvent::ImapIdleChange { account },
+            DiagnosticEvent::ImapIdleWake {
+                account,
+                elapsed_ms: 1500
+            },
+        ]
+    );
     harness.control.stop.notify_one();
     (&mut harness.watcher).await.unwrap();
     server.await.unwrap();

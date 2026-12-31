@@ -550,6 +550,26 @@ pub enum DiagnosticEvent {
         backend: DiagnosticBackend,
         state: PushState,
     },
+    /// First mailbox change in a coalescing window; no server response data.
+    ImapIdleChange {
+        account: u64,
+    },
+    /// The watcher requested inbox reconciliation after the coalescing window.
+    ImapIdleWake {
+        account: u64,
+        elapsed_ms: u64,
+    },
+    /// The account's normal worker began a sync round.
+    SyncRoundStarted {
+        context: DiagnosticContext,
+        reconcile_inbox: bool,
+        reconcile_all: bool,
+    },
+    /// The account's network and storage work for that round returned.
+    SyncRoundFinished {
+        context: DiagnosticContext,
+        elapsed_ms: u64,
+    },
     /// One pass over a folder stored mail it did not have. The counts say how
     /// much of it was announced and what kept the rest quiet; every stored
     /// message is in exactly one of the counts after `stored`, or in none of
